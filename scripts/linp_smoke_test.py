@@ -140,8 +140,9 @@ def main() -> None:
         plats = sorted(str(getattr(getattr(d, "platform", None), "value", getattr(d, "platform", ""))) for d in fl_descs)
         assert plats == ["fan", "light"], f"fan-light spec should build fan+light, got {plats}"
         plat_inst = midea_pkg.MideaPlatform()
-        models = {m.model for m in plat_inst.catalog().models}
-        assert midea_c.MODEL_FANLIGHT in models
+        assert "midea_fanlight" in plat_inst.converters()
+        assert midea_c.model_for_device_type(0x13) == midea_c.MODEL_FANLIGHT
+        assert midea_c.model_for_device_type(0xAC) == midea_c.MODEL_AC
         print("fan-light 0x13 offline protocol + fan/light spec entity checks PASSED.")
 
         print("SMOKE TEST PASSED: native fast path + zero-len recovery + hub bridge all verified.")
