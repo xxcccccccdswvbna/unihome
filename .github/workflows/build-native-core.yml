@@ -1,15 +1,6 @@
 name: Build UniHome Native Core (abi3)
 
 on:
-  push:
-    branches:
-      - main
-      - "perf/**"
-    paths:
-      - "rust/unihome_core/**"
-      - "unihome/core/customizes/data/**"
-      - "unihome/transports/gateway_root/converters/data/xg3_devices.json.gz"
-      - ".github/workflows/build-native-core.yml"
   workflow_dispatch:
 
 permissions:
