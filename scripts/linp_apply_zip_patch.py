@@ -16,35 +16,12 @@ import ast
 import copy
 import hashlib
 import io
-import sys
 import urllib.request
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
 ADAPTER = "_lib/unihome/ble/adapter.py"
 HUB = "_lib/unihome/core/hub.py"
-
-# Clean source files in fork repo -> compiled _lib zip members (via upstream strip_python).
-SOURCE_OVERRIDES = {
-    "unihome/platforms/midea/__init__.py": "_lib/unihome/platforms/midea/__init__.py",
-    "unihome/platforms/midea/protocol.py": "_lib/unihome/platforms/midea/protocol.py",
-    "unihome/platforms/midea/security.py": "_lib/unihome/platforms/midea/security.py",
-    "unihome/platforms/midea/client.py": "_lib/unihome/platforms/midea/client.py",
-    "unihome/platforms/midea/converter.py": "_lib/unihome/platforms/midea/converter.py",
-    "unihome/platforms/midea/transport.py": "_lib/unihome/platforms/midea/transport.py",
-}
-
-# Official v1.2.5 SHA256 of those six _lib members. If upstream changes them in a newer
-# release, we refuse to blind-overwrite upstream Midea changes and fail closed instead.
-MIDEA_V125_BASE_HASHES = {
-    "_lib/unihome/platforms/midea/__init__.py": "a891a71da4ac7842d2982aa65585181c53841ef05a083def6eb46fdf2ce1ab99",
-    "_lib/unihome/platforms/midea/protocol.py": "8d131dd536cb6e9ef5fa7fd5cc3e03c417a691b85db8b7be0e9312b0d24d391e",
-    "_lib/unihome/platforms/midea/security.py": "6c5583ce3f78ac62d33d2efaf661a562e7a22de3a0846218429cb2b88e3c087c",
-    "_lib/unihome/platforms/midea/client.py": "96c42b36884599cf7dd19a13e688a7bc90037654c447d2e17452291de99d4e57",
-    "_lib/unihome/platforms/midea/converter.py": "2c1ff459f19f899810392d90fb1ba010007974411dc4cc6024d85b94b105f7a8",
-    "_lib/unihome/platforms/midea/transport.py": "ac0f34349def3a92293465ef74a62e9547febe37ae2acaaf6ca8c331ed1f18f6",
-}
 
 # (member, mode, anchor/old, replacement/new, expected_match_count)
 PATCH_OPS = [
@@ -160,53 +137,20 @@ def apply_patch_text(member: str, text: str) -> str:
     return text
 
 
-def compile_source_overrides(repo_root: Path) -> dict[str, bytes]:
-    if str(repo_root / "scripts") not in sys.path:
-        sys.path.insert(0, str(repo_root / "scripts"))
-    from build_release_zip import strip_python  # noqa: E402
-
-    compiled: dict[str, bytes] = {}
-    for src_rel, zip_member in SOURCE_OVERRIDES.items():
-        src_path = repo_root / src_rel
-        if not src_path.is_file():
-            raise PatchError(f"Missing fork source file for override: {src_path}")
-        src_text = src_path.read_text(encoding="utf-8")
-        ast.parse(src_text, filename=str(src_path))
-        stripped = strip_python(src_text, prune_imports=("compile(" not in src_text))
-        ast.parse(stripped, filename=zip_member)
-        compiled[zip_member] = stripped.encode("utf-8")
-    return compiled
-
-
-def patch_zip_bytes(raw_zip: bytes, repo_root: Path | None = None) -> bytes:
-    root_dir = repo_root or ROOT
-    midea_overrides = compile_source_overrides(root_dir)
-    expected_targets = sorted(set(ANCHOR_TARGETS) | set(midea_overrides))
+def patch_zip_bytes(raw_zip: bytes) -> bytes:
+    expected_targets = sorted(ANCHOR_TARGETS)
     src = zipfile.ZipFile(io.BytesIO(raw_zip), "r")
     try:
         names = src.namelist()
         for member in expected_targets:
             if member not in names:
                 raise PatchError(f"Base zip is missing required member {member}")
-        # Guard: refuse to overwrite upstream Midea edits on newer bases without manual merge.
-        drifted = [
-            m for m, base_h in MIDEA_V125_BASE_HASHES.items()
-            if sha256(src.read(m)) != base_h
-        ]
-        if drifted:
-            raise PatchError(
-                "Upstream modified Midea platform file(s) relative to v1.2.5 in this base zip: "
-                f"{drifted}. Refusing to overwrite upstream Midea changes blindly — merge fork "
-                "fan-light driver into the new upstream Midea source first and update MIDEA_V125_BASE_HASHES."
-            )
         orig_hashes = {n: sha256(src.read(n)) for n in names}
         infos = [copy.copy(i) for i in src.infolist()]
         datas = []
         for n in names:
             if n in ANCHOR_TARGETS:
                 patched = apply_patch_text(n, src.read(n).decode("utf-8")).encode("utf-8")
-            elif n in midea_overrides:
-                patched = midea_overrides[n]
             else:
                 patched = None
             if patched is not None:

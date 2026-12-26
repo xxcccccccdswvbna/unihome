@@ -21,11 +21,9 @@
 - 同步脚本会查询已存在的 `<上游tag>-linpN`，因此同一个上游正式版默认只自动出一次包，不会每 6 小时重复发版。需要为同一上游版本重打包时，手动触发 `linp-upstream-sync` 并勾选 `force`。
 - `dry_run` 输入可用于完整演练「下载上游包 → 校验 → 锚点打补丁 → 原生冒烟测试」，而不创建 Release 或改动 Issue。
 
-## 附加扩展：美的 0x13 风扇灯本地驱动（2026-12-26）
+## 附加扩展说明：美的 0x13 风扇灯驱动已停止打包（2026-12-26 晚起）
 
-- 除领普按键补丁外，fork 在源码 `unihome/platforms/midea/`（`__init__.py`、`protocol.py`、`security.py`、`client.py`、`converter.py`、`transport.py`）增加了美的 `0x13` 风扇灯原生本地驱动：支持风扇开关与 6 个固定风速档位（`1/21/41/61/81/100`）以及灯开关、亮度、色温，生成 `fan` + `light` 两类 HA 实体。
-- 底层使用 T_ 内层 AES-ECB V2 包（`security.py` 中 `encode_t_inner_v2`/`decode_t_inner_v2`）+ `0xAA`（无 CRC8）UART 帧；与美的官方 Lua `build_control` 对拍 500/500 字节级一致。
-- `scripts/linp_apply_zip_patch.py` 通过上游自带的 `strip_python` 把上述 6 个正常源码文件压成 `_lib` 格式注入 zip（连同两个锚点补丁文件，共严格变更 8 个条目，其余 504 个文件逐字节不变）。
-- **美的上游改动保护（fail-closed）**：注入前会比对基线 zip 中这 6 个 `_lib` 文件的哈希是否等于 `MIDEA_V125_BASE_HASHES`（v1.2.5 官方值）。若上游新版本改动了这些美的文件，自动同步会主动中止（不覆盖上游美的改动），自动开 `[linp-sync]` Issue 提醒人工合并源码后更新哈希表。领普按键锚点补丁本身仍可独立跟随上游。
-- 不支持 `0x13` 以外的新设备类型（如 `0xDB` 洗衣机、`0xCA` 冰箱不会匹配 `MODEL_FANLIGHT`；不要把非 0x13/0xAC/0xCC 的美的设备填进 `options.midea`）。
+- 自本说明更新起，自动同步（`linp-upstream-sync`）与手动出包（`linp-release` / `linp_build_release.py`）**只重打领普按键补丁，严格只变更 `_lib/unihome/ble/adapter.py` 和 `_lib/unihome/core/hub.py` 两个 zip 条目**，不再注入美的风扇灯或其他美的驱动，也不再受美的文件基线哈希限制（上游改动美的文件不会阻塞领普补丁同步）。
+- 历史上仅 `v1.2.5-linp2` 这个 Release 内置过风扇灯驱动；HA 上已退回 `v1.2.5-linp1`（纯领普补丁）。
+- 源码 `unihome/platforms/midea/` 仍保留在仓库中仅作存档参考，流水线不会读取或打包它。
 

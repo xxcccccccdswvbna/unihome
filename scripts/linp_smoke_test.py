@@ -122,29 +122,6 @@ def main() -> None:
             if want_pair not in bridged:
                 raise SystemExit(f"FAIL: hub bridge missing target {want_pair}; got {bridged}")
 
-
-        # Fan-light 0x13 offline protocol + spec checks (always present in fork builds)
-        import unihome.platforms.midea as midea_pkg
-        import unihome.platforms.midea.protocol as midea_p
-        import unihome.platforms.midea.converter as midea_c
-        from unihome.core.spec import parse_spec as _parse_spec
-        from unihome.core.entities import build_entities as _build_entities
-
-        assert midea_p.build_fanlight_query().hex() == "aa0f13000000000000032400000000b7"
-        assert midea_p.build_fanlight_control("led_power", "on").hex() == "aa0f13000000000000020101000000da"
-        assert midea_p.build_fanlight_control("fan_speed", 30).hex() == "aa0f1300000000000002341e0000008a"
-        assert midea_p.build_fanlight_control("brightness", 50).hex() == "aa0f1300000000000002048000000058"
-
-        fl_spec = _parse_spec(midea_c._build_spec_doc_fanlight())
-        fl_descs = _build_entities(fl_spec, midea_c.MODEL_FANLIGHT, overrides={}, hide_non_standard=False)
-        plats = sorted(str(getattr(getattr(d, "platform", None), "value", getattr(d, "platform", ""))) for d in fl_descs)
-        assert plats == ["fan", "light"], f"fan-light spec should build fan+light, got {plats}"
-        plat_inst = midea_pkg.MideaPlatform()
-        assert "midea_fanlight" in plat_inst.converters()
-        assert midea_c.model_for_device_type(0x13) == midea_c.MODEL_FANLIGHT
-        assert midea_c.model_for_device_type(0xAC) == midea_c.MODEL_AC
-        print("fan-light 0x13 offline protocol + fan/light spec entity checks PASSED.")
-
         print("SMOKE TEST PASSED: native fast path + zero-len recovery + hub bridge all verified.")
 
 
