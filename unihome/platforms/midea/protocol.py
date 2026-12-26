@@ -82,6 +82,7 @@ class DeviceType(IntEnum):
 
     AIR_CONDITIONER = 0xAC
     COMMERCIAL_AC = 0xCC
+    FAN_LIGHT = 0x13
 
 
 class FrameType(IntEnum):
@@ -433,3 +434,78 @@ def decode_cc_state(frame: bytes) -> CCState:
         return CCState(**get_native_core().midea_decode_cc_state(frame))
     except ValueError as exc:
         raise MideaProtocolError(str(exc)) from exc
+
+
+# --- 0x13 Fan-Light protocol (T_ command layout, no inner CRC8 byte) ---
+
+_FANLIGHT_TYPE = 0x13
+_FANLIGHT_OPS = {
+    "led_power": 0x01,
+    "color_temperature": 0x03,
+    "brightness": 0x04,
+    "fan_power": 0x31,
+    "fan_speed": 0x34,
+}
+
+
+def build_fanlight_query() -> bytes:
+    """Build the 0x13 status query frame (verified byte-identical to T_ reference)."""
+    return build_uart_frame(
+        _FANLIGHT_TYPE,
+        FrameType.QUERY,
+        bytes((0x24, 0x00, 0x00, 0x00, 0x00)),
+        append_crc8=False,
+    )
+
+
+def build_fanlight_control(field: str, value: object) -> bytes:
+    """Build one 0x13 single-field control frame ([opcode, val, 0, 0, 0] body)."""
+    import math
+
+    if field not in _FANLIGHT_OPS:
+        raise ValueError(f"Unsupported fan-light control field: {field!r}")
+    op = _FANLIGHT_OPS[field]
+    if field in ("led_power", "fan_power"):
+        val = 1 if value in ("on", True, 1) else 0
+    elif field in ("brightness", "color_temperature"):
+        pct = max(0, min(100, int(value)))  # type: ignore[arg-type]
+        val = max(0, min(255, int(math.ceil(pct * 255.0 / 100.0))))
+    else:
+        val = max(0, min(255, int(value)))  # type: ignore[arg-type]
+    body = bytes((op, val, 0x00, 0x00, 0x00))
+    return build_uart_frame(
+        _FANLIGHT_TYPE,
+        FrameType.CONTROL,
+        body,
+        append_crc8=False,
+    )
+
+
+def decode_fanlight_state(uart: bytes) -> dict[str, Any] | None:
+    """Decode an 0xAA 0x13 0xA4 status UART frame into plain Python fields."""
+    import math
+
+    b = bytes(uart)
+    if len(b) < 22 or b[0] != 0xAA or b[2] != _FANLIGHT_TYPE:
+        return None
+    if b[1] != len(b) - 1 or b[10] != 0xA4:
+        return None
+    if ((-sum(b[1:-1])) & 0xFF) != b[-1]:
+        return None
+
+    tmin, tmax = 2700, 6500
+
+    b_pct = max(0, min(100, int(math.ceil(b[11] * 100.0 / 255.0))))
+    ct_pct = max(0, min(100, int(math.ceil(b[12] * 100.0 / 255.0))))
+    fan_speed = max(0, min(100, int(b[16])))
+    kelvin = int(round(tmin + ct_pct * (tmax - tmin) / 100.0))
+    return {
+        "fan_on": b[20] != 0,
+        "fan_speed": fan_speed,
+        "led_on": b[15] != 0,
+        "brightness_pct": b_pct,
+        "ct_pct": ct_pct,
+        "ct_min_k": tmin,
+        "ct_max_k": tmax,
+        "ct_kelvin": max(2700, min(6500, kelvin)),
+    }

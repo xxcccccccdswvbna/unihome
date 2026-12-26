@@ -231,7 +231,7 @@ def main() -> int:
         notes = (
             f"上游正式版基线：[`{upstream_tag}`]({rel['html_url']})\n\n"
             f"本版本由 `linp-upstream-sync` 自动生成：\n"
-            f"- 在上游官方 `unihome.zip` 上按锚点重打领普 MiBeacon 零长度按键补丁（单击/双击/长按）；\n"
+            f"- 在上游官方 `unihome.zip` 上重打领普 MiBeacon 按键补丁（单击/双击/长按）并内置美的 0x13 风扇灯本地驱动扩展；\n"
             f"- 保留上游全部 Rust 预编译原生库与其余文件（逐字节未改）；\n"
             f"- 已通过原生 fast 通道 + hub 桥接离线冒烟测试；\n"
             f"- `unihome.zip` SHA256：`{zip_sha}`。\n\n"

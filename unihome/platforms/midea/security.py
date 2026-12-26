@@ -319,3 +319,50 @@ def decode_discovery_response(data: bytes, ip: str = "") -> dict[str, Any]:
         "device_type": device_type,
         "version": version,
     }
+
+
+# --- T_ appliance inner V2 AES-ECB layer (fan-light 0x13 and similar T_ devices) ---
+# These devices carry an inner 0x5A5A packet whose payload is AES-128-ECB encrypted
+# with ENC_KEY (fixed Midea LAN key) plus PKCS7 padding, signed by md5(pkt + SIGN_KEY).
+
+def encode_t_inner_v2(device_id: int, uart_frame: bytes, timestamp: bytes | None = None) -> bytes:
+    """Wrap an 0xAA UART frame into an inner-AES 0x5A5A packet (T_ appliance layout)."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.padding import PKCS7
+
+    padder = PKCS7(128).padder()
+    padded = padder.update(bytes(uart_frame)) + padder.finalize()
+    enc = Cipher(algorithms.AES(ENC_KEY), modes.ECB()).encryptor()
+    body = enc.update(padded) + enc.finalize()
+
+    pkt = bytearray(40)
+    pkt[0:8] = bytes((0x5A, 0x5A, 0x01, 0x11, 0x00, 0x00, 0x20, 0x00))
+    pkt[12:20] = pack_v2_timestamp() if timestamp is None else bytes(timestamp)
+    pkt[20:28] = int(device_id).to_bytes(8, "little")
+    pkt.extend(body)
+    pkt[4:6] = (len(pkt) + 16).to_bytes(2, "little")
+    pkt.extend(md5(bytes(pkt) + SIGN_KEY).digest())
+    return bytes(pkt)
+
+
+def decode_t_inner_v2(v2_packet: bytes) -> bytes | None:
+    """Unwrap an inner-AES 0x5A5A response packet back to its 0xAA UART frame."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.padding import PKCS7
+
+    raw = bytes(v2_packet)
+    if len(raw) < 56 or raw[0] != 0x5A or raw[1] != 0x5A:
+        return None
+    plen = int.from_bytes(raw[4:6], "little") - 56
+    if plen <= 0 or plen % 16 != 0 or 40 + plen > len(raw):
+        return None
+    try:
+        dec = Cipher(algorithms.AES(ENC_KEY), modes.ECB()).decryptor()
+        padded = dec.update(raw[40 : 40 + plen]) + dec.finalize()
+        unpadder = PKCS7(128).unpadder()
+        uart = unpadder.update(padded) + unpadder.finalize()
+    except Exception:
+        return None
+    if not uart or uart[0] != 0xAA:
+        return None
+    return bytes(uart)

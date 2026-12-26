@@ -21,9 +21,17 @@ from . import protocol as P
 
 MODEL_AC = "midea.ac.lan"
 MODEL_CC = "midea.cc.lan"
+MODEL_FANLIGHT = "midea.fanlight.lan"
 URN_AC = "urn:miot-spec-v2:device:air-conditioner:0000A004:midea-ac:1"
 URN_CC = "urn:miot-spec-v2:device:air-conditioner:0000A004:midea-cc:1"
+URN_FANLIGHT = "urn:miot-spec-v2:device:fan:0000A008:midea-fl:1"
 DID_PREFIX = "midea:"
+
+FL_FAN_ON = (2, 1)
+FL_FAN_LEVEL = (2, 2)
+FL_LED_ON = (3, 1)
+FL_BRIGHTNESS = (3, 2)
+FL_COLOR_TEMP = (3, 3)
 
 ON = (2, 1)
 MODE = (2, 2)
@@ -139,8 +147,77 @@ def _get_spec_doc_cc() -> dict[str, Any]:
     return cached_spec_doc(globals(), "SPEC_DOC_CC", _build_spec_doc_cc)
 
 
+def _build_spec_doc_fanlight() -> dict[str, Any]:
+    return {
+        "type": URN_FANLIGHT,
+        "description": "Midea Fan Light (0x13)",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:fan:00007808:midea-fl:1",
+                "description": "Fan",
+                "properties": [
+                    spec_prop(1, "on", "00000006", "bool", RW, "midea-fl", description="Fan Switch"),
+                    spec_prop(
+                        2,
+                        "fan-level",
+                        "00000016",
+                        "uint8",
+                        RW,
+                        "midea-fl",
+                        description="Fan Level",
+                        **{"value-list": [
+                            {"value": 1, "description": "Level 1"},
+                            {"value": 21, "description": "Level 2"},
+                            {"value": 41, "description": "Level 3"},
+                            {"value": 61, "description": "Level 4"},
+                            {"value": 81, "description": "Level 5"},
+                            {"value": 100, "description": "Level 6"},
+                        ]},
+                    ),
+                ],
+            },
+            {
+                "iid": 3,
+                "type": "urn:miot-spec-v2:service:light:00007805:midea-fl:1",
+                "description": "Light",
+                "properties": [
+                    spec_prop(1, "on", "00000006", "bool", RW, "midea-fl", description="Light Switch"),
+                    spec_prop(
+                        2,
+                        "brightness",
+                        "0000000D",
+                        "uint8",
+                        RW,
+                        "midea-fl",
+                        description="Brightness",
+                        unit="percentage",
+                        **{"value-range": [1, 100, 1]},
+                    ),
+                    spec_prop(
+                        3,
+                        "color-temperature",
+                        "0000000F",
+                        "uint32",
+                        RW,
+                        "midea-fl",
+                        description="Color Temperature",
+                        unit="kelvin",
+                        **{"value-range": [2700, 6500, 50]},
+                    ),
+                ],
+            },
+        ],
+    }
+
+
+def _get_spec_doc_fanlight() -> dict[str, Any]:
+    return cached_spec_doc(globals(), "SPEC_DOC_FANLIGHT", _build_spec_doc_fanlight)
+
+
+
 __getattr__ = make_lazy_spec_getattr(
-    __name__, globals(), {"SPEC_DOC_AC": _build_spec_doc_ac, "SPEC_DOC_CC": _build_spec_doc_cc}
+    __name__, globals(), {"SPEC_DOC_AC": _build_spec_doc_ac, "SPEC_DOC_CC": _build_spec_doc_cc, "SPEC_DOC_FANLIGHT": _build_spec_doc_fanlight}
 )
 
 
@@ -160,6 +237,8 @@ def model_for_device_type(device_type: int) -> str:
     """Map a Midea appliance type byte to its UniHome catalog model id."""
     if int(device_type) == P.DeviceType.COMMERCIAL_AC:
         return MODEL_CC
+    if int(device_type) == P.DeviceType.FAN_LIGHT:
+        return MODEL_FANLIGHT
     return MODEL_AC
 
 
@@ -167,6 +246,8 @@ def spec_for_model(model: str) -> tuple[str, dict[str, Any]]:
     """Return ``(urn, spec_doc)`` for *model*."""
     if model == MODEL_CC:
         return URN_CC, _get_spec_doc_cc()
+    if model == MODEL_FANLIGHT:
+        return URN_FANLIGHT, _get_spec_doc_fanlight()
     return URN_AC, _get_spec_doc_ac()
 
 
@@ -186,7 +267,9 @@ def device_info(
     ident = device_id if device_id not in (None, "", 0) else (sn or host)
     did = make_did(ident)
     default_name = (
-        f"Midea VRF {ident}" if model == MODEL_CC else f"Midea AC {ident}"
+        f"Midea VRF {ident}"
+        if model == MODEL_CC
+        else (f"Midea Fan Light {ident}" if model == MODEL_FANLIGHT else f"Midea AC {ident}")
     )
     extra: dict[str, Any] = {
         "manufacturer": "Midea",
@@ -432,6 +515,112 @@ class MideaCcConverter(_MideaBaseConverter):
     device_type = P.DeviceType.COMMERCIAL_AC
 
 
+
+_FANLIGHT_GEARS = (1, 21, 41, 61, 81, 100)
+
+
+def fanlight_state_to_props(state: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
+    raw_speed = max(1, min(100, int(state.get("fan_speed") or 1)))
+    fan_speed = min(_FANLIGHT_GEARS, key=lambda g: abs(g - raw_speed))
+    bright = int(state.get("brightness_pct") or 1)
+    return {
+        FL_FAN_ON: bool(state.get("fan_on")),
+        FL_FAN_LEVEL: max(1, min(100, fan_speed)),
+        FL_LED_ON: bool(state.get("led_on")),
+        FL_BRIGHTNESS: max(1, min(100, bright)),
+        FL_COLOR_TEMP: max(2700, min(6500, int(state.get("ct_kelvin") or 4000))),
+    }
+
+
+def build_fanlight_updates(updates: Mapping[tuple[int, int], Any], current: Mapping[str, Any] | None) -> list[bytes]:
+    """Build ordered single-field UART control frames for a fan-light property batch.
+
+    Device safety ordering:
+    - Never send fan_speed together with fan_power=off (setting speed wakes the fan).
+    - Turn power on before speed/brightness changes; turn power off after value changes.
+    """
+    cur = current or {}
+    frames: list[bytes] = []
+
+    fan_off = FL_FAN_ON in updates and not bool(updates[FL_FAN_ON])
+    if fan_off:
+        frames.append(P.build_fanlight_control("fan_power", "off"))
+    else:
+        want_fan_on = bool(updates.get(FL_FAN_ON, cur.get("fan_on", False)))
+        if FL_FAN_ON in updates and updates[FL_FAN_ON] and not cur.get("fan_on"):
+            frames.append(P.build_fanlight_control("fan_power", "on"))
+        if FL_FAN_LEVEL in updates and want_fan_on:
+            sp = min(_FANLIGHT_GEARS, key=lambda g: abs(g - int(updates[FL_FAN_LEVEL])))
+            frames.append(P.build_fanlight_control("fan_speed", sp))
+
+    led_off = FL_LED_ON in updates and not bool(updates[FL_LED_ON])
+    if FL_LED_ON in updates and not led_off:
+        frames.append(P.build_fanlight_control("led_power", "on"))
+
+    if FL_BRIGHTNESS in updates:
+        b_pct = max(1, min(100, int(updates[FL_BRIGHTNESS])))
+        frames.append(P.build_fanlight_control("brightness", b_pct))
+    if FL_COLOR_TEMP in updates:
+        kelvin = max(2700, min(6500, int(updates[FL_COLOR_TEMP])))
+        pct = max(0, min(100, round((kelvin - 2700) * 100.0 / (6500 - 2700))))
+        frames.append(P.build_fanlight_control("color_temperature", pct))
+
+    if led_off:
+        frames.append(P.build_fanlight_control("led_power", "off"))
+    return frames
+
+
+class MideaFanlightConverter:
+    """Converter for Midea 0x13 fan-light appliances (separate fan + light entities)."""
+
+    __slots__ = ()
+
+    name = "midea_fanlight"
+    device_type = P.DeviceType.FAN_LIGHT
+
+    def decode(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> tuple[list[PropValue], list[Event]]:
+        did = device.did if device is not None else make_did("0")
+        st = None
+        if isinstance(payload, (bytes, bytearray)):
+            st = P.decode_fanlight_state(bytes(payload))
+        elif isinstance(payload, Mapping):
+            st = dict(payload)
+        if st is None:
+            return [], []
+        out = [
+            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
+            for (siid, piid), val in fanlight_state_to_props(st).items()
+        ]
+        return out, []
+
+    def encode_set(
+        self,
+        did: str,
+        values: Iterable[PropValue],
+        *,
+        device: DeviceInfo | None = None,
+    ) -> bytes:
+        updates = {(pv.key.siid, pv.key.piid): pv.value for pv in values}
+        frames = build_fanlight_updates(updates, None)
+        if not frames:
+            raise ValueError(f"{self.name}: empty set_props for {did}")
+        return frames[0]
+
+    def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> Any:
+        raise ValueError(f"{self.name}: no actions supported")
+
+    def encode_get(self, did: str, keys: Iterable[PropKey], *, device: DeviceInfo | None = None) -> bytes:
+        _ = did, keys, device
+        return P.build_fanlight_query()
+
+
+CONVERTER_FANLIGHT = MideaFanlightConverter()
+
 CONVERTER_AC = MideaAcConverter()
 CONVERTER_CC = MideaCcConverter()
 
@@ -439,3 +628,4 @@ CONVERTER_CC = MideaCcConverter()
 def state_to_dict(state: P.ACState | P.CCState) -> dict[str, Any]:
     """Serialize a decoded state dataclass for probe/diagnostic payloads."""
     return asdict(state)
+

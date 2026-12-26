@@ -23,7 +23,7 @@ from unihome.transports.base import Transport
 
 _EXPORTS = expand_exports({
     ".client": ("MideaConfig", "MideaLanClient", "async_discover_midea", "probe_midea_lan"),
-    ".converter": ("DID_PREFIX", "MODEL_AC", "MODEL_CC", "SPEC_DOC_AC", "SPEC_DOC_CC", "URN_AC", "URN_CC", "MideaAcConverter", "MideaCcConverter"),
+    ".converter": ("DID_PREFIX", "MODEL_AC", "MODEL_CC", "MODEL_FANLIGHT", "SPEC_DOC_AC", "SPEC_DOC_CC", "SPEC_DOC_FANLIGHT", "URN_AC", "URN_CC", "URN_FANLIGHT", "MideaAcConverter", "MideaCcConverter", "MideaFanlightConverter"),
     ".protocol": ("DeviceType", "CCControlId"),
     ".security": ("MideaProtocolError", "MideaAuthError"),
     ".transport": ("MideaTransport",),
@@ -104,10 +104,10 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
     title = "Midea"
 
     def __init__(self) -> None:
-        from .converter import CONVERTER_AC, CONVERTER_CC, MODEL_AC, MODEL_CC
+        from .converter import CONVERTER_AC, CONVERTER_CC, CONVERTER_FANLIGHT, MODEL_AC, MODEL_CC, MODEL_FANLIGHT
 
         self._setup_lan(
-            {CONVERTER_AC.name: CONVERTER_AC, CONVERTER_CC.name: CONVERTER_CC},
+            {CONVERTER_AC.name: CONVERTER_AC, CONVERTER_CC.name: CONVERTER_CC, CONVERTER_FANLIGHT.name: CONVERTER_FANLIGHT},
             transport_desc="Midea local LAN protocol (V2 0x5A5A / V3 0x8370)",
             discovery=(MideaUdpDiscovery(),),
             models=(
@@ -131,6 +131,17 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
                     protocol="wifi",
                     transports=("lan",),
                     converter=CONVERTER_CC.name,
+                    verified=True,
+                ),
+                DeviceModel(
+                    model=MODEL_FANLIGHT,
+                    name="Midea Fan Light (0x13)",
+                    vendor="Midea",
+                    role="device",
+                    family="FAN_LIGHT",
+                    protocol="wifi",
+                    transports=("lan",),
+                    converter=CONVERTER_FANLIGHT.name,
                     verified=True,
                 ),
             ),
@@ -175,7 +186,7 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             bus,
             [cfg],
             spec_loader=extract_spec_loader(providers),
-            poll_interval=float(opts.get("poll_interval", 4.0)),
+            poll_interval=float(opts.get("poll_interval") or (5.0 if _parse_device_type(opts.get("device_type")) == 0x13 else 4.0)),
             readback_delay=float(opts.get("readback_delay", 0.4)),
             confirm_window=float(opts.get("confirm_window", 6.0)),
         )

@@ -287,6 +287,80 @@ class MideaLanClient:
                 await self.close()
                 raise
 
+    async def send_t_uart(self, uart_frame: bytes, *, collect_s: float = 0.4) -> list[bytes]:
+        """Send one T_ inner-AES UART frame and collect inner UART frames for collect_s seconds."""
+        async with self._io_lock:
+            if not self.connected or not self.authenticated:
+                await self.connect()
+            assert self._writer is not None and self._reader is not None
+
+            try:
+                extractor = S.extract_v3_packet if self.version == 3 else S.extract_v2_packet
+                while extractor(self._rx_buf) is not None:
+                    pass  # discard stale buffered packets before issuing fresh command
+
+                v2_pkt = S.encode_t_inner_v2(self.device_id, uart_frame)
+                if self.version == 3:
+                    if self._local_key is None:
+                        raise S.MideaAuthError("V3 session is not authenticated")
+                    wire = S.encode_v3_encrypted(self._next_packet_id(), v2_pkt, self._local_key)
+                else:
+                    wire = v2_pkt
+
+                self._writer.write(wire)
+                await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
+
+                out: list[bytes] = []
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + max(0.05, float(collect_s))
+                last_status_at: float | None = None
+                while True:
+                    now_t = loop.time()
+                    if last_status_at is not None and now_t - last_status_at >= 0.35:
+                        break  # got fresh status frame and stream went quiet for 0.35s
+                    raw_pkt = extractor(self._rx_buf)
+                    if raw_pkt is None:
+                        remaining = deadline - now_t
+                        if remaining <= 0:
+                            break
+                        try:
+                            chunk = await asyncio.wait_for(
+                                self._reader.read(4096),
+                                timeout=min(0.25, remaining),
+                            )
+                        except asyncio.TimeoutError:
+                            continue
+                        if not chunk:
+                            raise ConnectionError(f"Midea peer {self.host}:{self.port} closed connection")
+                        self._rx_buf.extend(chunk)
+                        continue
+                    try:
+                        if self.version == 3:
+                            _ptype, inner_v2 = S.decode_v3_packet(raw_pkt, local_key=self._local_key)
+                        else:
+                            inner_v2 = raw_pkt
+                        uart = S.decode_t_inner_v2(bytes(inner_v2))
+                    except Exception:
+                        uart = None
+                    if uart is not None and len(uart) >= 12 and uart[2] == self.device_type:
+                        out.append(uart)
+                        if len(uart) >= 22 and uart[10] == 0xA4:
+                            last_status_at = loop.time()
+                self._maybe_shrink_rx()
+                return out
+            except BaseException:
+                await self.close()
+                raise
+
+    async def query_fanlight(self, timeout_s: float = 1.8) -> dict[str, Any]:
+        """Query 0x13 fan-light status and return decoded plain fields."""
+        uarts = await self.send_t_uart(P.build_fanlight_query(), collect_s=timeout_s)
+        for uart in reversed(uarts):
+            st = P.decode_fanlight_state(uart)
+            if st is not None:
+                return st
+        raise TimeoutError(f"Midea fan-light status timeout from {self.host}:{self.port}")
+
     async def query_state(self) -> P.ACState | P.CCState:
         """Query current device state and return decoded :class:`ACState` or :class:`CCState`."""
         if self.device_type == P.DeviceType.COMMERCIAL_AC:
@@ -333,6 +407,18 @@ async def probe_midea_lan(
         open_connection=open_connection,
     )
     try:
+        if int(device_type) == int(P.DeviceType.FAN_LIGHT):
+            state = await client.query_fanlight(timeout_s=max(1.8, float(timeout)))
+            return {
+                "reachable": True,
+                "host": host,
+                "port": int(port),
+                "device_id": int(device_id),
+                "device_type": int(device_type),
+                "version": client.version,
+                "is_fe": client.is_fe_format,
+                "state": state,
+            }
         state = await client.query_state()
         return {
             "reachable": True,

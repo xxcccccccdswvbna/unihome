@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import asyncio
 import contextlib
 import time
 from typing import Any
@@ -46,6 +47,7 @@ class MideaTransport(BaseLanPlatformTransport):
         )
         self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
         self._register_spec(C.URN_CC, C._build_spec_doc_cc, C.MODEL_CC)
+        self._register_spec(C.URN_FANLIGHT, C._build_spec_doc_fanlight, C.MODEL_FANLIGHT)
 
         for cfg in cfg_list:
             client = MideaLanClient(
@@ -76,6 +78,13 @@ class MideaTransport(BaseLanPlatformTransport):
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: MideaLanClient = dev.meta["client"]
+        if int(client.device_type) == int(P.DeviceType.FAN_LIGHT):
+            t0 = self._clock()
+            state = await client.query_fanlight()
+            self._record_rtt_since(t0)
+            dev.meta["last_state"] = state
+            self._apply_reported(dev, C.fanlight_state_to_props(state))
+            return
         t0 = self._clock()
         state = await client.query_state()
         self._record_rtt_since(t0)
@@ -94,6 +103,35 @@ class MideaTransport(BaseLanPlatformTransport):
         items: list[PropValue],
     ) -> dict[tuple[int, int], int | None]:
         client: MideaLanClient = dev.meta["client"]
+        if int(client.device_type) == int(P.DeviceType.FAN_LIGHT):
+            updates = {(pv.key.siid, pv.key.piid): pv.value for pv in items}
+            base = dev.meta.get("last_state")
+            if base is None:
+                with contextlib.suppress(Exception):
+                    base = await client.query_fanlight()
+            frames = C.build_fanlight_updates(updates, base)
+            t0 = self._clock()
+            for frame in frames:
+                # Leave >=0.65s between commands so the lamp MCU finishes executing each one
+                await client.send_t_uart(frame, collect_s=0.65)
+            self._record_rtt_since(t0)
+            # Optimistically update baseline dict; BaseLanPlatformTransport.set_props handles
+            # pending confirmation and schedules readback polling automatically.
+            if isinstance(base, dict):
+                cur = dict(base)
+                if C.FL_FAN_ON in updates:
+                    cur["fan_on"] = bool(updates[C.FL_FAN_ON])
+                if C.FL_FAN_LEVEL in updates and not (C.FL_FAN_ON in updates and not updates[C.FL_FAN_ON]):
+                    cur["fan_speed"] = max(1, min(100, int(updates[C.FL_FAN_LEVEL])))
+                if C.FL_LED_ON in updates:
+                    cur["led_on"] = bool(updates[C.FL_LED_ON])
+                if C.FL_BRIGHTNESS in updates:
+                    cur["brightness_pct"] = max(1, min(100, int(updates[C.FL_BRIGHTNESS])))
+                if C.FL_COLOR_TEMP in updates:
+                    cur["ct_kelvin"] = int(updates[C.FL_COLOR_TEMP])
+                dev.meta["last_state"] = cur
+            return {(pv.key.siid, pv.key.piid): 0 for pv in items}
+
         last_state = dev.meta.get("last_state")
         requires_baseline = not (
             client.device_type == P.DeviceType.COMMERCIAL_AC and bool(client.is_fe_format)

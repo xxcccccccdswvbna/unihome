@@ -218,3 +218,5 @@ HA 内置商店显示 UniHome 有更新（来源指向你的 fork）
    - GitHub 对连续 60 天无任何提交活动的仓库会自动暂停定时 workflow。如果很久没提交，去 Actions 页面看到提示时点一下「重新启用」即可。
 4. **上游版本滞后属正常现象**：上游发了 tag 但还没发布 Release（或 Release workflow 失败）时，fork 不会跟进。等上游正式 Release 出来，6 小时内自动跟上。
 5. **云端与本地冗余保持不变**：补丁只增强本地 BLE 接收链路，没有删除或禁用 UniHome 的云端互备能力；仓库原有的 Xiaomi Mesh 等其他集成状态也未改动。
+
+> 更新补充（2026-12-26）：fork 自 `v1.2.5-linp2` 起额外包含美的 `0x13` 风扇灯本地驱动（正常源码位于 `unihome/platforms/midea/`，由 `strip_python` 编译注入 zip，合计变更 8 个 zip 条目）。若上游新版本改动了这 6 个美的文件，`linp-upstream-sync` 会因基线哈希不符安全暂停并发 `[linp-sync]` Issue，需人工合并后更新 `MIDEA_V125_BASE_HASHES`。
