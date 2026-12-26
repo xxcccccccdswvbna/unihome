@@ -1,0 +1,52 @@
+name: linp-upstream-sync
+# Auto-sync upstream official Releases every 6 hours, rebuild with the Linptech
+# button patch (no Rust compilation), and publish a fork Release for HA to offer.
+# HA store updates themselves remain manual clicks by the user.
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Upstream tag to sync (leave empty = latest official upstream Release)"
+        default: ""
+        required: false
+      force:
+        description: "Publish a new -linpN even if this upstream tag was already synced"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Run patch + native smoke test only (no Release, no Issue changes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: linp-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check upstream and auto-publish patched release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          SYNC_BASE_TAG: ${{ inputs.base_tag }}
+          SYNC_FORCE: ${{ inputs.force }}
+          SYNC_DRY_RUN: ${{ inputs.dry_run }}
+        run: python scripts/linp_auto_sync.py

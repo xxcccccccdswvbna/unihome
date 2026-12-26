@@ -1,14 +1,22 @@
 # 自定义补丁分支维护说明（fork: xxcccccccdswvbna/unihome）
 
-- **基线固定**：上游 `v1.2.5`（commit `dbd3a14`），不自动跟随上游新版。
-- **已移除的自动化**：
-  - `upstream-sync.yml`（每天定时对比上游并发提醒 issue）
-  - `release.yml`（需上游私有仓库 `elvin-li/smarthome-core` 编译令牌 `SMARTHOME_CORE_TOKEN`，fork 无法运行）
-- **补丁内容**：领普 MiBeacon 零长度按键事件（单击 `0x560c` / 双击 `0x560d` / 长按 `0x560e`）本地解析与桥接修复。
-  - 仓库源码补丁：`unihome/ble/adapter.py`、`unihome/core/hub.py`
-  - zip 注入专用（与 HA 1.2.5 线上实测文件逐字节一致）：`fork_patch/_lib/unihome/...`
-  - 原因：官方 `build_release_zip.py` 会压缩/混淆源码，直接用未压缩源码覆盖 zip 内文件会改变格式；用实测过的压缩态文件注入官方 zip，可保证只改这两处、Rust 预编译库与上游完全一致。
-- **如何出新版本（手动）**：
-  - 方式 A（网页）：Actions → `linp-release` → Run workflow → 填新 `release_tag`（如 `v1.2.5-linp2`），`base_tag` 保持 `v1.2.5` → 自动构建并发布正式版 Release（非 prerelease）。
-  - 方式 B（本地）：运行 `python scripts/linp_build_release.py --base-tag v1.2.5 --out dist/unihome.zip`，将 `dist/unihome.zip` 上传到对应 tag 的 GitHub Release（正式版，非 draft/prerelease，资产名必须为 `unihome.zip`）。
-- **HA 商店**：通过自定义仓库 `xxcccccccdswvbna/unihome` 安装。以后商店只提示本仓库新版本；若要重新跟随上游某个版本，需人工核对上游改动并重打补丁后更新 `TARGETS` 的基准 SHA256。
+## 基线与补丁策略
+
+- 补丁内容：领普 MiBeacon 零长度按键事件（单击 `0x560c` / 双击 `0x560d` / 长按 `0x560e`）本地解析与虚拟按键桥接。
+- 当前商店已安装基线：`v1.2.5-linp1`（基于上游正式版 `v1.2.5`）。
+- **自动跟随上游正式 Release**：新增 `linp-upstream-sync` 工作流（每 6 小时一次，cron `23 */6 * * *`）。
+  - 只认上游 `elvin-li/unihome` 已正式发布的 Release（非 draft、非 prerelease、且含 `unihome.zip`）。仅有 git tag、还没出正式 Release 的版本（如检查时的 `v1.2.6`/`v1.2.7` tag）**不会**触发同步。
+  - **不在 fork 编译 Rust**：直接下载上游官方 `unihome.zip`，校验官方 `SHA256SUMS.txt`（如列出该文件）后，用 `scripts/linp_apply_zip_patch.py` 在上游压缩态的两个 Python 文件上按**唯一锚点**重打补丁。
+  - 相比整文件覆盖，锚点重打能保留上游在 `adapter.py`/`hub.py` 里的其他修复；且若上游改动导致锚点不再唯一或找不到，会**立即中止，绝不出包**。
+  - 出包前必须在 GitHub Runner 上通过 `scripts/linp_smoke_test.py`：加载原生 Rust 核心、走 fast 通道实测合成按键广播 `0x560c/0x560d/0x560e` 解密发布 `(6,2)`，并实测 `hub._on_event` 桥接出 `click/double-click/long-press`。
+  - 通过后自动创建正式 Release，tag 命名为 `<上游tag>-linp<N>`（例如上游出 `v1.2.8`，自动发 `v1.2.8-linp1`），资产为 `unihome.zip` 与 `SHA256SUMS.txt`。
+  - **HA 不自动升级**：HA 商店看到新版本后仍由你手动点「更新」。配置、登录、密钥、SEQ、自动化都保存在 `.storage` 中，商店换包不会丢。
+- **失败安全与提醒**：若锚点失效或冒烟测试失败，工作流不会发 Release，而会在本仓库开一个 `[linp-sync]` 开头的 Issue 说明原因（后续重复失败追加评论；之后同步成功会自动关闭该 Issue）。人工修好 `scripts/linp_apply_zip_patch.py` 中的锚点后重跑即可。
+
+## 其他工作流状态
+
+- `release.yml` 与 `upstream-sync.yml` 已删除（前者依赖上游私有仓库 Rust 编译令牌 `SMARTHOME_CORE_TOKEN`，fork 无法运行；后者只是旧的每日提醒）。
+- `build-native-core.yml`、`tests.yml`、`validate.yml`、`linp-release.yml` 均只保留手动 `workflow_dispatch` 触发，不会因 push 或定时任务自动编译 Rust 或自动跑上游测试。
+- `linp-release`（手动指定 `release_tag` + `base_tag`）仍可用于手动出任意基线的包；内部同样走锚点补丁脚本，所以 `base_tag` 填新版上游 tag 也能用。
+- 同步脚本会查询已存在的 `<上游tag>-linpN`，因此同一个上游正式版默认只自动出一次包，不会每 6 小时重复发版。需要为同一上游版本重打包时，手动触发 `linp-upstream-sync` 并勾选 `force`。
+- `dry_run` 输入可用于完整演练「下载上游包 → 校验 → 锚点打补丁 → 原生冒烟测试」，而不创建 Release 或改动 Issue。

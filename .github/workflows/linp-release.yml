@@ -1,5 +1,6 @@
 name: linp-release
-# Manual-only release builder. Never auto-syncs upstream or compiles the private Rust crate.
+# Manual release builder for a chosen base_tag (auto-sync lives in linp-upstream-sync.yml).
+# Never compiles the private Rust crate.
 on:
   workflow_dispatch:
     inputs:
