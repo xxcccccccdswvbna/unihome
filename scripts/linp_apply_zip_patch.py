@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Apply the Linptech MiBeacon button fix onto an official upstream unihome.zip.
 
-Instead of copying two fixed v1.2.5 files over a newer release, this script applies
-small exact-anchor edits to the upstream zip's own compressed Python files. That
-keeps upstream changes inside adapter.py / hub.py intact and fails closed if an
-upstream change removes or alters any anchor.
+Upstream absorbed the zero-length button fix natively (Issue #140) starting from
+the official v1.2.6 release (internally developed on the v1.2.9 commit line).
+When the base zip already includes that native fix, this script passes the
+official zip through completely unchanged (0 entries modified).
 
-Only the two target members may change; every native library and other file stays
-byte-identical to the official upstream zip.
+For older bases without the native fix, small exact-anchor edits are applied to
+the upstream zip's own compressed adapter.py / hub.py. Only those two target
+members may change; every native library and other file stays byte-identical.
 """
 from __future__ import annotations
 
@@ -137,10 +138,32 @@ def apply_patch_text(member: str, text: str) -> str:
     return text
 
 
+def has_native_button_fix(zf: zipfile.ZipFile) -> bool:
+    """True when upstream already includes the Issue #140 native button fix."""
+    try:
+        ad = zf.read(ADAPTER).decode("utf-8")
+        hub = zf.read(HUB).decode("utf-8")
+        mib = zf.read("_lib/unihome/ble/mibeacon.py").decode("utf-8")
+    except KeyError:
+        return False
+    compact_ad = "".join(ad.split())
+    return (
+        "parse_objects(plain,stop_on_zero_len=False)" in compact_ad
+        and "_BLE_BUTTON_VIRTUAL_EIIDS" in hub
+        and "0x560c" in mib.lower()
+    )
+
+
 def patch_zip_bytes(raw_zip: bytes) -> bytes:
     expected_targets = sorted(ANCHOR_TARGETS)
     src = zipfile.ZipFile(io.BytesIO(raw_zip), "r")
     try:
+        if has_native_button_fix(src):
+            print(
+                "Upstream base already includes native zero-length button fix (Issue #140); "
+                "passing official unihome.zip through unchanged (0 files modified)."
+            )
+            return raw_zip
         names = src.namelist()
         for member in expected_targets:
             if member not in names:

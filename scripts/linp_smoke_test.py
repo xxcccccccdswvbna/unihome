@@ -6,10 +6,11 @@ test bindkey and synthetic MiBeacon button frames (0x560c / 0x560d / 0x560e).
 
 Checks:
 1. Rust native core loads (so fast ingest path is actually exercised).
-2. Fast path returns empty objects for button frames, and our zero-length recovery
-   re-decrypts and publishes (6, 2) values: single / double / hold.
-3. hub._on_event bridges (6, 2) into click / double-click / long-press virtual events
-   on spec target events (siid=5, eiid=1012/1013/1014).
+2. Each zero-length MiBeacon button frame (0x560c / 0x560d / 0x560e) is emitted by the
+   adapter as a virtual button event (native upstream uses (6,1), legacy fork patch used (6,2)).
+3. hub._on_event bridges each frame exactly once to its exact MIoT spec event on siid=5:
+   click=(5,1012), double-click=(5,1013), long-press=(5,1014).
+Works for both official upstream v1.2.6+ (native fix) and legacy anchor-patched bases.
 """
 from __future__ import annotations
 
@@ -72,31 +73,7 @@ def main() -> None:
         if getattr(adapter, "_fast_ingest_fn", None) is None:
             raise SystemExit("FAIL: native fast_ingest_fn is not active")
 
-        published.clear()
-        expected = [("0c5600", "single"), ("0d5600", "double"), ("0e5600", "hold")]
-        for idx, (hx, _want) in enumerate(expected):
-            frame = build_frame(
-                version=5, product_id=0x520B, frame_cnt=20 + idx, mac=mac,
-                objects=bytes.fromhex(hx), bindkey=bk, ext_cnt=100 + idx,
-            )
-            adapter.ingest_mibeacon(
-                frame, -45, fallback_mac=mac, source=TransportKind.BLE, source_node="ci-proxy"
-            )
-
-        btn_vals = [
-            a.get("value")
-            for e in published
-            if getattr(e, "siid", None) == 6 and getattr(e, "eiid", None) == 2
-            for a in (getattr(e, "args", None) or [])
-            if isinstance(a, dict) and a.get("piid") == 1
-        ]
-        print("adapter (6,2) button values from fast path:", btn_vals)
-        for _hx, want in expected:
-            if want not in btn_vals:
-                raise SystemExit(f"FAIL: adapter did not emit button value {want!r}; got {btn_vals}")
-
         # Bridge verification on Hub._on_event without constructing a full Hub.
-        published.clear()
         hub = hubmod.Hub.__new__(hubmod.Hub)
         events_spec = {
             1012: types.SimpleNamespace(siid=5, eiid=1012, name="click", arguments=()),
@@ -109,18 +86,33 @@ def main() -> None:
         hub._dev_specs = {did: spec}
         hub.bus = bus
 
-        for val in ("single", "double", "hold"):
-            ev = Event(
-                did=did, siid=6, eiid=2,
-                args=[{"piid": 1, "value": val}], source=TransportKind.BLE,
+        expected = [("0c5600", (5, 1012)), ("0d5600", (5, 1013)), ("0e5600", (5, 1014))]
+        for idx, (hx, want_pair) in enumerate(expected):
+            published.clear()
+            frame = build_frame(
+                version=5, product_id=0x520B, frame_cnt=20 + idx, mac=mac,
+                objects=bytes.fromhex(hx), bindkey=bk, ext_cnt=100 + idx,
             )
-            hub._on_event(ev)
+            adapter.ingest_mibeacon(
+                frame, -45, fallback_mac=mac, source=TransportKind.BLE, source_node="ci-proxy"
+            )
+            raw_btn = [e for e in published if getattr(e, "siid", None) == 6]
+            print(f"frame {hx} adapter emitted virtual button events:",
+                  [(e.siid, e.eiid, getattr(e, "args", None)) for e in raw_btn])
+            if not raw_btn:
+                raise SystemExit(f"FAIL: adapter did not emit any button event for frame {hx}")
 
-        bridged = sorted({(e.siid, e.eiid) for e in published})
-        print("hub bridged target (siid, eiid):", bridged)
-        for want_pair in [(5, 1012), (5, 1013), (5, 1014)]:
-            if want_pair not in bridged:
-                raise SystemExit(f"FAIL: hub bridge missing target {want_pair}; got {bridged}")
+            published.clear()
+            for ev in raw_btn:
+                hub._on_event(ev)
+            bridge_pairs = [
+                (e.siid, e.eiid) for e in published if getattr(e, "siid", None) == 5
+            ]
+            print(f"frame {hx} hub bridged (siid, eiid):", bridge_pairs)
+            if bridge_pairs != [want_pair]:
+                raise SystemExit(
+                    f"FAIL: frame {hx} expected exactly one bridge to {want_pair}, got {bridge_pairs}"
+                )
 
         print("SMOKE TEST PASSED: native fast path + zero-len recovery + hub bridge all verified.")
 

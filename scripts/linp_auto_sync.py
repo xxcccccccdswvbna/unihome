@@ -228,12 +228,22 @@ def main() -> int:
             print("DRY RUN OK: patch + checksum + native smoke test passed; no Release/Issue written.")
             return 0
 
+        if patched_zip == raw_zip:
+            patch_line = (
+                f"- 上游 `{upstream_tag}` 已原生内置领普零长度按键修复（Issue #140），"
+                f"本包为官方 `unihome.zip` 原样透传（0 个文件改动），方便从 fork 商店手动更新；\n"
+            )
+        else:
+            patch_line = (
+                "- 上游基线尚未内置原生按键修复，已用锚点补丁在上游官方 `unihome.zip` 上重打领普 "
+                "MiBeacon 按键补丁（单击/双击/长按），仅变更 `adapter.py`/`hub.py` 两个文件，不注入额外驱动；\n"
+            )
         notes = (
             f"上游正式版基线：[`{upstream_tag}`]({rel['html_url']})\n\n"
             f"本版本由 `linp-upstream-sync` 自动生成：\n"
-            f"- 仅在上游官方 `unihome.zip` 上重打领普 MiBeacon 按键补丁（单击/双击/长按），不注入美的风扇灯等额外驱动；\n"
+            f"{patch_line}"
             f"- 保留上游全部 Rust 预编译原生库与其余文件（逐字节未改）；\n"
-            f"- 已通过原生 fast 通道 + hub 桥接离线冒烟测试；\n"
+            f"- 已通过原生 fast 通道逐帧按键 + hub 桥接离线冒烟测试；\n"
             f"- `unihome.zip` SHA256：`{zip_sha}`。\n\n"
             f"HA 商店会在检查更新后显示本版本，请自行选择时机点击「更新」。"
         )
