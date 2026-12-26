@@ -1025,7 +1025,7 @@ class Hub:
         if self._set_avail(rec, source, bool(online), origin=origin) and self._device_listeners:
             self._emit_device(rec.info, False)
     def _bridge_ble_button_event(self, did: str, ev: Any) -> None:
-        ev_key = (did, _BLE_BUTTON_VIRTUAL_SIID, _BLE_BUTTON_VIRTUAL_EIID)
+        ev_key = (did, getattr(ev, "siid", None), getattr(ev, "eiid", None))
         if ev_key in self._bridging_events:
             return
         spec = self._dev_specs.get(did)
@@ -1037,7 +1037,7 @@ class Hub:
             if not isinstance(a, Mapping):
                 continue
             if press is None:
-                raw_p = a.get("press") or a.get("action")
+                raw_p = a.get("press") or a.get("action") or (a.get("value") if a.get("piid") == 1 and isinstance(a.get("value"), str) else None)
                 if isinstance(raw_p, str) and raw_p.strip():
                     press = raw_p.strip().lower()
             if button is None:
@@ -1099,6 +1099,8 @@ class Hub:
         if ev_siid == _BLE_BUTTON_VIRTUAL_SIID and ev_eiid == _BLE_BUTTON_VIRTUAL_EIID:
             self._bridge_ble_button_event(did, ev)
             return
+        if ev_siid == 6 and ev_eiid == 2:
+            self._bridge_ble_button_event(did, ev)
         if ev_siid != S400_EVENT_SIID or ev_eiid != S400_EVENT_EIID:
             return
         rec = self._devices.get(did)

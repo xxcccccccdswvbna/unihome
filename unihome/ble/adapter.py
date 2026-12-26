@@ -946,6 +946,10 @@ class BleAdapter:
                                 fast_dev.mac, source_node, rssi, now=now, won_dedup=True, table=fast_dev.proxy_obs
                             )
                         self._unknown_seen.pop(fast_dev.mac, None)
+                        if not f_objs:
+                            _zobjs = self._recover_zero_len_pairs(raw_b, fast_dev)
+                            if _zobjs:
+                                return self._publish_object_pairs(fast_dev, _zobjs, rssi, source, pdid=f_pdid)
                         return self._publish_object_pairs(fast_dev, f_objs, rssi, source, pdid=f_pdid)
                 elif status == 1:
                     return 0
@@ -1055,7 +1059,7 @@ class BleAdapter:
                 self._ingest_and_check_new_fn(proxy_id, mac_u64, pkt_id, int(rssi))
             if self._seed_v4_fn is not None and mac_u64:
                 self._seed_v4_fn(mac_u64, cnt, int(now * 1000), frame.payload)
-            return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+            return self._publish_objects(dev, _parse_objects_incl_zero(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
             return self._record_duplicate(dev, source_node, rssi, now)
         if source_node:
@@ -1063,7 +1067,7 @@ class BleAdapter:
         self._unknown_seen.pop(dev.mac, None)
         if frame.encrypted:
             self._note_registered_seen(dev.mac, now)
-        n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+        n = self._publish_objects(dev, _parse_objects_incl_zero(plain), rssi, source, pdid=frame.product_id)
         if n > 0:
             dev.recent.append(cnt)
             if not rust_checked and mac_u64 and proxy_id:
@@ -1113,6 +1117,17 @@ class BleAdapter:
             busmod.AVAILABILITY,
             busmod.AvailEvent(did, True, source, origin=self),
         )
+    def _recover_zero_len_pairs(self, raw_b: bytes, dev: _Dev) -> list[tuple[int, bytes]]:
+        """Recover zero-length MiBeacon button objects dropped by the native fast path."""
+        try:
+            frame = parse_frame(raw_b, dev.mac)
+            if not frame.has_object:
+                return []
+            plain, _cnt = decrypt_payload(frame, dev.key or b"")
+            return [(o.eid, o.data) for o in _parse_objects_incl_zero(plain)]
+        except Exception:
+            return []
+
     def _publish_object_pairs(
         self,
         dev: _Dev,
@@ -1666,3 +1681,12 @@ class BleAdapter:
                 + self._publish_prop(node.did, 2, 4, d["rgb"], src)
             )
         return 0
+
+
+def _parse_objects_incl_zero(plain: bytes) -> list[MiBeaconObject]:
+    """Parse MiBeacon objects including zero-length event payloads (e.g. Linptech button events)."""
+    try:
+        from . import protocol_core as _pc_zl
+        return [MiBeaconObject(eid, d) for eid, d in _pc_zl.parse_mibeacon_objects(plain, stop_on_zero_len=False)]
+    except Exception:
+        return []

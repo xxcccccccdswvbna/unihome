@@ -1,0 +1,50 @@
+name: linp-release
+# Manual-only release builder. Never auto-syncs upstream or compiles the private Rust crate.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag of our release (e.g. v1.2.5-linp2)"
+        default: "v1.2.5-linp1"
+        required: true
+      base_tag:
+        description: "Upstream official tag to take unihome.zip base from"
+        default: "v1.2.5"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linp-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build patched unihome.zip from official base zip
+        run: python scripts/linp_build_release.py --base-tag "${{ inputs.base_tag }}" --out dist/unihome.zip
+
+      - name: Create or update GitHub Release (non-prerelease)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+          BASE_TAG: ${{ inputs.base_tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG"               --repo "${{ github.repository }}"               --target "${{ github.sha }}"               --title "UniHome ${TAG} (Linptech local button fix)"               --notes "Pinned upstream base: ${BASE_TAG}. Patched local Linptech MiBeacon button events (zero-length objects in fast/Python paths + hub bridge). Prebuilt native core taken from upstream official unihome.zip; no Rust rebuild."               dist/unihome.zip dist/SHA256SUMS.txt
+          else
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber dist/unihome.zip dist/SHA256SUMS.txt
+          fi
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --prerelease=false
